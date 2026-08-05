@@ -329,7 +329,7 @@ pub const State = struct {
         const chunk_name_buf_index = self.getTop();
         defer self.remove(chunk_name_buf_index);
 
-        const chunk_name = std.fmt.bufPrintZ(chunk_name_buf, "@{s}", .{file_name}) catch file_name;
+        const chunk_name = std.fmt.bufPrintSentinel(chunk_name_buf, "@{s}", .{file_name}, 0) catch file_name;
 
         return try self.load(r, chunk_name.ptr, mode);
     }
@@ -501,7 +501,7 @@ pub const State = struct {
     ///As in Lua, this function may trigger a metamethod for the "index" event (see §2.4).
     //Returns the type of the pushed value.
     pub fn getField(state: *const State, index: Idx, field: [:0]const u8) Type {
-        return @enumFromInt(c.lua_getfield(state.inner, index, field));
+        return @fromBackingInt(@intCast(c.lua_getfield(state.inner, index, field)));
     }
 
     pub fn isBoolean(self: *const State, index: Idx) bool {
@@ -636,7 +636,7 @@ pub const State = struct {
         var slice: []T = undefined;
         slice.ptr = @ptrCast(@alignCast(self.newUserdataUv(@sizeOf(T), n)));
         slice.len = n;
-        if (builting.mode == .Debug) @memset(slice, undefined);
+        if (builting.mode == .debug) @memset(slice, undefined);
         return slice;
     }
 
@@ -661,7 +661,7 @@ pub const State = struct {
 
     /// Returns the type of the value in the given valid index
     pub fn typeOf(state: *const State, index: Idx) Type {
-        return @enumFromInt(c.lua_type(state.inner, index));
+        return @fromBackingInt(@intCast(c.lua_type(state.inner, index)));
     }
 
     fn toLStringInner(state: *const State, index: Idx, len: ?*usize) [*:0]const u8 {
@@ -698,7 +698,7 @@ pub const State = struct {
     }
 
     pub fn rawGetI(self: *const State, index: Idx, n: isize) Type {
-        return @enumFromInt(c.lua_rawgeti(self.inner, index, n));
+        return @fromBackingInt(@intCast(c.lua_rawgeti(self.inner, index, n)));
     }
 
     pub fn rawSetI(self: *const State, index: Idx, i: LuaInteger) void {
@@ -726,7 +726,7 @@ pub const State = struct {
     }
 
     pub fn getGlobal(self: *const State, name: [:0]const u8) Type {
-        return @enumFromInt(c.lua_getglobal(self.inner, name));
+        return @fromBackingInt(@intCast(c.lua_getglobal(self.inner, name)));
     }
 
     /// Pushes a nil value onto the stack.
@@ -885,7 +885,7 @@ pub const State = struct {
     }
 
     pub fn checkType(self: *const State, arg: Idx, t: Type) void {
-        c.luaL_checktype(self.inner, arg, @intFromEnum(t));
+        c.luaL_checktype(self.inner, arg, @backingInt(t));
     }
     test checkType {
         var lua: State = .{ .gpa = std.testing.allocator };
