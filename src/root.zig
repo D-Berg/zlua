@@ -634,7 +634,7 @@ pub const State = struct {
 
     pub fn newUserdataSlice(self: *const State, T: type, n: usize) []T {
         var slice: []T = undefined;
-        slice.ptr = @ptrCast(@alignCast(self.newUserdataUv(@sizeOf(T), n)));
+        slice.ptr = @ptrCast(@alignCast(self.newUserdataUv(@sizeOf(T) * n, 1)));
         slice.len = n;
         if (builting.mode == .debug) @memset(slice, undefined);
         return slice;
