@@ -628,7 +628,7 @@ pub const State = struct {
 
     pub fn newUserdata(self: *const State, T: type) *T {
         const typed_ptr: *T = @ptrCast(@alignCast(self.newUserdataUv(@sizeOf(T), 1)));
-        if (builting.mode == .Debug) typed_ptr.* = undefined;
+        if (builting.mode == .debug) typed_ptr.* = undefined;
         return typed_ptr;
     }
 
