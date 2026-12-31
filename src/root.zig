@@ -104,7 +104,7 @@ pub const State = struct {
     /// pops these values, and pushes the result of the operation.
     /// The function follows the semantics of the corresponding Lua operator (that is, it may call metamethods).
     pub fn arith(self: *const State, op: Op) void {
-        c.lua_arith(self.inner, op);
+        c.lua_arith(self.inner, @backingInt(op));
     }
 
     /// Opens all standard Lua libraries into the given state.
@@ -497,6 +497,59 @@ pub const State = struct {
         return res;
     }
 
+    pub fn toNumber(self: *const State, index: Idx) LuaNumber {
+        return self.toNumberX(index, null);
+    }
+
+    pub fn toNumberX(self: *const State, index: Idx, is_num: ?*bool) LuaNumber {
+        var c_is_num: c_int = 0;
+        const res = c.lua_tonumberx(self.inner, index, if (is_num != null) &c_is_num else null);
+        if (is_num) |b| {
+            b.* = c_is_num != 0;
+        }
+        return res;
+    }
+
+    test toNumberX {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        lua.pushNumber(3.5);
+        var ok = false;
+        try std.testing.expectEqual(@as(LuaNumber, 3.5), lua.toNumberX(-1, &ok));
+        try std.testing.expect(ok);
+        try std.testing.expectEqual(@as(LuaNumber, 3.5), lua.toNumber(-1));
+
+        _ = lua.pushString("not a number");
+        try std.testing.expectEqual(@as(LuaNumber, 0), lua.toNumberX(-1, &ok));
+        try std.testing.expect(!ok);
+    }
+
+    /// Converts the value at the given index to a generic C pointer.
+    pub fn toPointer(self: *const State, index: Idx) ?*const anyopaque {
+        return c.lua_topointer(self.inner, index);
+    }
+
+    test toPointer {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        lua.newTable();
+        const p1 = lua.toPointer(-1);
+        try std.testing.expect(p1 != null);
+
+        lua.pushValue(-1);
+        try std.testing.expectEqual(p1, lua.toPointer(-1));
+
+        lua.newTable();
+        try std.testing.expect(lua.toPointer(-1) != p1);
+
+        lua.pushInteger(42);
+        try std.testing.expect(lua.toPointer(-1) == null);
+    }
+
     ///Pushes onto the stack the value `t[k]`, where t is the value at the given index.
     ///As in Lua, this function may trigger a metamethod for the "index" event (see §2.4).
     //Returns the type of the pushed value.
@@ -697,12 +750,194 @@ pub const State = struct {
         return c.lua_rawlen(self.inner, index);
     }
 
+    /// Returns true if the two values in indices `idx1` and `idx2` are primitively equal
+    /// (that is, equal without calling the `__eq` metamethod).
+    pub fn rawEqual(self: *const State, idx1: Idx, idx2: Idx) bool {
+        return c.lua_rawequal(self.inner, idx1, idx2) != 0;
+    }
+
+    /// Similar to `getTable`, but does a raw access (without metamethods).
+    /// Returns the type of the pushed value.
+    pub fn rawGet(self: *const State, index: Idx) Type {
+        return @fromBackingInt(@intCast(c.lua_rawget(self.inner, index)));
+    }
+
+    /// Similar to `setTable`, but does a raw assignment (without metamethods).
+    pub fn rawSet(self: *const State, index: Idx) void {
+        c.lua_rawset(self.inner, index);
+    }
+
     pub fn rawGetI(self: *const State, index: Idx, n: isize) Type {
         return @fromBackingInt(@intCast(c.lua_rawgeti(self.inner, index, n)));
     }
 
     pub fn rawSetI(self: *const State, index: Idx, i: LuaInteger) void {
         c.lua_rawseti(self.inner, index, i);
+    }
+
+    /// Pushes onto the stack the value `t[k]`, where `t` is the table at `index`
+    /// and `k` is the pointer `p` represented as a light userdata.
+    /// Access is raw (without metamethods). Returns the type of the pushed value.
+    pub fn rawGetP(self: *const State, index: Idx, p: ?*const anyopaque) Type {
+        return @fromBackingInt(@intCast(c.lua_rawgetp(self.inner, index, p)));
+    }
+
+    /// Does the equivalent of `t[p] = v`, where `t` is the table at `index`,
+    /// `p` is encoded as a light userdata, and `v` is the value on the top of the stack.
+    /// Pops the value from the stack. Assignment is raw (without metamethods).
+    pub fn rawSetP(self: *const State, index: Idx, p: ?*const anyopaque) void {
+        c.lua_rawsetp(self.inner, index, p);
+    }
+
+    test "raw operations" {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        var key: u8 = 0;
+
+        lua.newTable();
+        _ = lua.pushString("hello");
+        _ = lua.pushString("world");
+        lua.rawSet(-3);
+
+        _ = lua.pushString("hello");
+        try std.testing.expectEqual(Type.string, lua.rawGet(-2));
+        try std.testing.expectEqualStrings("world", lua.toLString(-1));
+        lua.pop(1);
+
+        lua.pushInteger(99);
+        lua.rawSetP(REGISTRYINDEX, &key);
+        try std.testing.expectEqual(Type.number, lua.rawGetP(REGISTRYINDEX, &key));
+        try std.testing.expectEqual(@as(LuaInteger, 99), lua.toInteger(-1));
+        lua.pop(1);
+
+        lua.pushValue(-1);
+        try std.testing.expect(lua.rawEqual(-1, -2));
+        lua.newTable();
+        try std.testing.expect(!lua.rawEqual(-1, -2));
+    }
+
+    /// If the value at the given index has a metatable, pushes that metatable onto the stack
+    /// and returns true. Otherwise pushes nothing and returns false.
+    pub fn getMetatable(self: *const State, index: Idx) bool {
+        return c.lua_getmetatable(self.inner, index) != 0;
+    }
+
+    /// Pops a table or nil from the stack and sets that value as the new metatable
+    /// for the value at the given index.
+    pub fn setMetatable(self: *const State, index: Idx) void {
+        _ = c.lua_setmetatable(self.inner, index);
+    }
+
+    test "metatables" {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        lua.newTable();
+        try std.testing.expect(!lua.getMetatable(-1));
+
+        lua.newTable();
+        _ = lua.pushString("custom");
+        lua.setField(-2, "tag");
+        lua.setMetatable(-2);
+
+        try std.testing.expect(lua.getMetatable(-1));
+        try std.testing.expectEqual(Type.string, lua.getField(-1, "tag"));
+        try std.testing.expectEqualStrings("custom", lua.toLString(-1));
+    }
+
+    /// Pops a key from the stack, and pushes a key-value pair from the table at `index`.
+    /// Returns false if there are no more elements in the table.
+    pub fn next(self: *const State, index: Idx) bool {
+        return c.lua_next(self.inner, index) != 0;
+    }
+
+    test next {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        lua.newTable();
+        lua.pushInteger(10);
+        lua.setField(-2, "a");
+        lua.pushInteger(20);
+        lua.setField(-2, "b");
+
+        var sum: LuaInteger = 0;
+        var count: usize = 0;
+        lua.pushNil();
+        while (lua.next(-2)) {
+            sum += lua.toInteger(-1);
+            count += 1;
+            lua.pop(1);
+        }
+        try std.testing.expectEqual(@as(usize, 2), count);
+        try std.testing.expectEqual(@as(LuaInteger, 30), sum);
+    }
+
+    /// Ensures that the stack has space for at least `n` extra elements.
+    /// Returns false if it cannot fulfill the request.
+    pub fn checkStack(self: *const State, n: i32) bool {
+        return c.lua_checkstack(self.inner, n) != 0;
+    }
+
+    /// Copies the element at index `from_idx` into the valid index `to_idx`,
+    /// replacing the value at that position.
+    pub fn copy(self: *const State, from_idx: Idx, to_idx: Idx) void {
+        c.lua_copy(self.inner, from_idx, to_idx);
+    }
+
+    test "checkStack and copy" {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        try std.testing.expect(lua.checkStack(64));
+        lua.pushInteger(1);
+        lua.pushInteger(2);
+        lua.pushInteger(3);
+        lua.copy(-1, 1);
+        try std.testing.expectEqual(@as(LuaInteger, 3), lua.toInteger(1));
+        try std.testing.expectEqual(@as(LuaInteger, 2), lua.toInteger(2));
+        try std.testing.expectEqual(@as(LuaInteger, 3), lua.toInteger(3));
+    }
+
+    /// Controls the garbage collector.
+    pub fn gc(self: *const State, what: GcWhat) i32 {
+        return switch (what) {
+            .stop => c.lua_gc(self.inner, c.LUA_GCSTOP),
+            .restart => c.lua_gc(self.inner, c.LUA_GCRESTART),
+            .collect => c.lua_gc(self.inner, c.LUA_GCCOLLECT),
+            .count => c.lua_gc(self.inner, c.LUA_GCCOUNT),
+            .count_b => c.lua_gc(self.inner, c.LUA_GCCOUNTB),
+            .step => |n| c.lua_gc(self.inner, c.LUA_GCSTEP, n),
+            .is_running => c.lua_gc(self.inner, c.LUA_GCISRUNNING),
+            .gen => c.lua_gc(self.inner, c.LUA_GCGEN),
+            .inc => c.lua_gc(self.inner, c.LUA_GCINC),
+            .param => |p| c.lua_gc(self.inner, c.LUA_GCPARAM, @as(c_int, @backingInt(p.param)), @as(c_int, p.value)),
+        };
+    }
+
+    test gc {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        try std.testing.expectEqual(@as(i32, 1), lua.gc(.is_running));
+        _ = lua.gc(.stop);
+        try std.testing.expectEqual(@as(i32, 0), lua.gc(.is_running));
+        _ = lua.gc(.restart);
+        try std.testing.expectEqual(@as(i32, 1), lua.gc(.is_running));
+
+        _ = lua.gc(.gen);
+        _ = lua.gc(.collect);
+        try std.testing.expect(lua.gc(.count) >= 0);
+        try std.testing.expect(lua.gc(.count_b) >= 0);
+        _ = lua.gc(.{ .step = 0 });
+        _ = lua.gc(.inc);
+        try std.testing.expect(lua.gc(.{ .param = .{ .param = .pause, .value = -1 } }) >= 0);
     }
 
     pub fn toUserdata(self: *const State, index: Idx) ?*anyopaque {
@@ -951,6 +1186,122 @@ pub const State = struct {
     pub fn requiref(self: *const State, modname: [:0]const u8, open_l: CFunction, glb: bool) void {
         c.luaL_requiref(self.inner, modname, open_l, @intFromBool(glb));
     }
+
+    /// If the registry already has the key `tname`, returns false.
+    /// Otherwise creates a new table to be used as a metatable for userdata,
+    /// adds `__name = tname`, stores it in the registry under `tname`, and returns true.
+    /// In both cases pushes the metatable onto the stack.
+    pub fn newMetatable(self: *const State, tname: [:0]const u8) bool {
+        return c.luaL_newmetatable(self.inner, tname) != 0;
+    }
+
+    /// Pushes onto the stack the metatable associated with name `tname` in the registry
+    /// (or nil if there is no metatable associated with that name).
+    /// Returns the type of the pushed value.
+    pub fn LgetMetatable(self: *const State, tname: [:0]const u8) Type {
+        return self.getField(REGISTRYINDEX, tname);
+    }
+
+    /// Sets the metatable of the object on the top of the stack as the metatable
+    /// associated with name `tname` in the registry.
+    pub fn LsetMetatable(self: *const State, tname: [:0]const u8) void {
+        c.luaL_setmetatable(self.inner, tname);
+    }
+
+    /// Checks whether the function argument `ud` is a userdata of the type `tname`
+    /// and returns its address. Raises a Lua error if it does not match.
+    pub fn checkUdata(self: *const State, ud: Idx, tname: [:0]const u8) *anyopaque {
+        return c.luaL_checkudata(self.inner, ud, tname).?;
+    }
+
+    /// Typed convenience wrapper around `checkUdata`.
+    pub fn checkUdataT(self: *const State, comptime T: type, ud: Idx, tname: [:0]const u8) *T {
+        return @ptrCast(@alignCast(self.checkUdata(ud, tname)));
+    }
+
+    /// Works like `checkUdata`, except that when the test fails it returns null
+    /// instead of raising a Lua error.
+    pub fn testUdata(self: *const State, ud: Idx, tname: [:0]const u8) ?*anyopaque {
+        return c.luaL_testudata(self.inner, ud, tname);
+    }
+
+    /// Typed convenience wrapper around `testUdata`.
+    pub fn testUdataT(self: *const State, comptime T: type, ud: Idx, tname: [:0]const u8) ?*T {
+        const ptr = self.testUdata(ud, tname) orelse return null;
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    test "registry metatables and checkUdata" {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        const Box = struct { value: i64 };
+
+        try std.testing.expect(lua.newMetatable("test.box"));
+        try std.testing.expect(!lua.newMetatable("test.box"));
+        lua.pop(2);
+
+        try std.testing.expectEqual(Type.table, lua.LgetMetatable("test.box"));
+        lua.pop(1);
+
+        const box = lua.newUserdata(Box);
+        box.* = .{ .value = 77 };
+        lua.LsetMetatable("test.box");
+
+        try std.testing.expectEqual(@as(i64, 77), lua.checkUdataT(Box, -1, "test.box").value);
+        try std.testing.expectEqual(@as(i64, 77), lua.testUdataT(Box, -1, "test.box").?.value);
+        try std.testing.expect(lua.testUdataT(Box, -1, "test.other") == null);
+    }
+
+    /// Converts any Lua value at `index` to a string, invoking its `__tostring` metamethod
+    /// if present. Pushes the resulting string onto the stack and returns it as a slice.
+    pub fn LtoLString(self: *const State, index: Idx) []const u8 {
+        var len: usize = 0;
+        const ptr = c.luaL_tolstring(self.inner, index, &len);
+        return ptr[0..len];
+    }
+
+    test LtoLString {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        lua.pushInteger(123);
+        try std.testing.expectEqualStrings("123", lua.LtoLString(-1));
+        lua.pop(2);
+
+        lua.newTable();
+        lua.newTable();
+        const Meta = struct {
+            fn toString(s: ?*LuaState) callconv(.c) c_int {
+                const l: State = .{ .inner = s.? };
+                _ = l.pushString("custom-str");
+                return 1;
+            }
+        };
+        lua.pushCFunction(Meta.toString);
+        lua.setField(-2, "__tostring");
+        lua.setMetatable(-2);
+        try std.testing.expectEqualStrings("custom-str", lua.LtoLString(-1));
+    }
+
+    /// Creates and pushes a traceback of the stack `state1`.
+    /// If `msg` is not null, it is appended at the beginning of the traceback.
+    /// `level` tells at which level to start the traceback.
+    pub fn traceback(self: *const State, state1: *const State, msg: ?[:0]const u8, level: i32) void {
+        c.luaL_traceback(self.inner, state1.inner, if (msg) |m| m.ptr else null, level);
+    }
+
+    test traceback {
+        var lua: State = .{ .gpa = std.testing.allocator };
+        try lua.new(0);
+        defer lua.close();
+
+        lua.traceback(&lua, "boom", 0);
+        const tb = lua.toLString(-1);
+        try std.testing.expect(std.mem.startsWith(u8, tb, "boom\nstack traceback:"));
+    }
 };
 
 const alignment = @alignOf(std.c.max_align_t);
@@ -1009,6 +1360,31 @@ pub const Op = enum(c_int) {
     /// performs mathematical negation (unary -)
     unm = c.LUA_OPUNM,
     // TODO: add more ops
+};
+
+pub const GcParam = enum(c_int) {
+    minor_mul = c.LUA_GCPMINORMUL,
+    major_minor = c.LUA_GCPMAJORMINOR,
+    minor_major = c.LUA_GCPMINORMAJOR,
+    pause = c.LUA_GCPPAUSE,
+    step_mul = c.LUA_GCPSTEPMUL,
+    step_size = c.LUA_GCPSTEPSIZE,
+};
+
+pub const GcWhat = union(enum) {
+    stop,
+    restart,
+    collect,
+    count,
+    count_b,
+    step: usize,
+    is_running,
+    gen,
+    inc,
+    param: struct {
+        param: GcParam,
+        value: i32,
+    },
 };
 
 pub const CFunction = *const fn (?*LuaState) callconv(.c) c_int;
