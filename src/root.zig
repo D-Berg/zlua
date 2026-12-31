@@ -14,14 +14,26 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
-const builting = @import("builtin");
+const builtin = @import("builtin");
 
 const c = @import("c");
 pub const LuaState = c.lua_State;
 pub const REGISTRYINDEX: Idx = c.LUA_REGISTRYINDEX;
+pub const MULTRET: i32 = c.LUA_MULTRET;
+pub const MINSTACK: i32 = c.LUA_MINSTACK;
+pub const RIDX_GLOBALS: LuaInteger = c.LUA_RIDX_GLOBALS;
+pub const RIDX_MAINTHREAD: LuaInteger = c.LUA_RIDX_MAINTHREAD;
+pub const NOREF: Idx = c.LUA_NOREF;
+pub const REFNIL: Idx = c.LUA_REFNIL;
+pub const SIGNATURE: []const u8 = c.LUA_SIGNATURE;
+pub const VERSION_NUM: i32 = c.LUA_VERSION_NUM;
+pub const VERSION_RELEASE_NUM: i32 = c.LUA_VERSION_RELEASE_NUM;
+pub const N2SBUFFSZ: usize = c.LUA_N2SBUFFSZ;
 
 pub const LuaInteger = i64;
+pub const LuaUnsigned = u64;
 pub const LuaNumber = f64;
+pub const KContext = c.lua_KContext;
 pub const Idx = i32;
 
 pub const Error = error{
@@ -99,6 +111,34 @@ pub const State = struct {
     pub fn close(self: *const State) void {
         c.lua_close(self.inner);
     }
+
+    /// Resets a thread, cleaning its call stack and closing all pending to-be-closed variables.
+    /// `from` represents the coroutine that is resetting `self` (or null).
+    pub fn closeThread(self: *const State, from: ?*const State) Error!void {
+        const from_inner = if (from) |f| f.inner else null;
+        try checkError(c.lua_closethread(self.inner, from_inner));
+    }
+
+    /// Resets a thread without a caller coroutine. Equivalent to `closeThread(null)`.
+    pub fn resetThread(self: *const State) Error!void {
+        try self.closeThread(null);
+    }
+
+    /// Sets a new panic function and returns the old one.
+    pub fn atPanic(self: *const State, panicf: ?CFunction) ?CFunction {
+        return c.lua_atpanic(self.inner, panicf);
+    }
+
+    /// Returns the version number of this Lua core.
+    pub fn version(self: *const State) LuaNumber {
+        return c.lua_version(self.inner);
+    }
+
+    /// Returns a pointer to the raw memory area associated with the given Lua state.
+    pub fn getExtraSpace(self: *const State) *anyopaque {
+        return c.lua_getextraspace(self.inner).?;
+    }
+
     /// Performs an arithmetic or bitwise operation over the two values (or one, in the case of negations)
     /// at the top of the stack, with the value on the top being the second operand,
     /// pops these values, and pushes the result of the operation.
@@ -107,9 +147,20 @@ pub const State = struct {
         c.lua_arith(self.inner, @backingInt(op));
     }
 
+    /// Compares two Lua values according to `op`, following Lua operator semantics (may invoke metamethods).
+    pub fn compare(self: *const State, idx1: Idx, idx2: Idx, op: CompareOp) bool {
+        return c.lua_compare(self.inner, idx1, idx2, @backingInt(op)) != 0;
+    }
+
     /// Opens all standard Lua libraries into the given state.
     pub fn openLibs(self: *const State) void {
         c.luaL_openlibs(self.inner);
+    }
+
+    /// Opens selected standard libraries: libraries in `load` are loaded directly,
+    /// and libraries in `preload` are registered in `package.preload`.
+    pub fn openSelectedLibs(self: *const State, load_libs: Libs, preload_libs: Libs) void {
+        c.luaL_openselectedlibs(self.inner, load_libs.toMask(), preload_libs.toMask());
     }
 
     pub fn openBase(self: *const State) c_int {
@@ -170,6 +221,46 @@ pub const State = struct {
 
     pub fn setTable(self: *const State, index: Idx) void {
         c.lua_settable(self.inner, index);
+    }
+
+    /// Does the equivalent to `t[n] = v`, where `t` is the value at `index` and `v` is the value on top of the stack.
+    /// Pops the value from the stack. May trigger the `__newindex` metamethod.
+    pub fn setI(self: *const State, index: Idx, n: LuaInteger) void {
+        c.lua_seti(self.inner, index, n);
+    }
+
+    /// Pushes onto the stack the value `t[k]`, where `t` is the value at `index` and `k` is the value on top of the stack.
+    /// Pops the key and returns the type of the pushed value. May trigger the `__index` metamethod.
+    pub fn getTable(self: *const State, index: Idx) Type {
+        return @fromBackingInt(@intCast(c.lua_gettable(self.inner, index)));
+    }
+
+    /// Pushes onto the stack the value `t[n]`, where `t` is the value at `index`.
+    /// Returns the type of the pushed value. May trigger the `__index` metamethod.
+    pub fn getI(self: *const State, index: Idx, n: LuaInteger) Type {
+        return @fromBackingInt(@intCast(c.lua_geti(self.inner, index, n)));
+    }
+
+    /// Pushes onto the stack the `n`-th user value associated with the full userdata at `index`
+    /// and returns the type of the pushed value (or `.none` if the userdata does not have that value).
+    pub fn getIUservalue(self: *const State, index: Idx, n: i32) Type {
+        return @fromBackingInt(@intCast(c.lua_getiuservalue(self.inner, index, n)));
+    }
+
+    /// Pushes onto the stack the first user value associated with the full userdata at `index`.
+    pub fn getUservalue(self: *const State, index: Idx) Type {
+        return self.getIUservalue(index, 1);
+    }
+
+    /// Pops a value from the stack and sets it as the new `n`-th user value associated with the full userdata at `index`.
+    /// Returns false if the userdata does not have that value.
+    pub fn setIUservalue(self: *const State, index: Idx, n: i32) bool {
+        return c.lua_setiuservalue(self.inner, index, n) != 0;
+    }
+
+    /// Pops a value from the stack and sets it as the first user value associated with the full userdata at `index`.
+    pub fn setUservalue(self: *const State, index: Idx) bool {
+        return self.setIUservalue(index, 1);
     }
 
     const WriteContect = struct {
@@ -237,6 +328,12 @@ pub const State = struct {
     pub fn doFile(self: *const State, io: std.Io, file_name: []const u8) !void {
         try self.loadFile(io, file_name);
         try self.pcall(0, c.LUA_MULTRET, 0);
+    }
+
+    /// Loads and runs the given zero-terminated string as a Lua chunk.
+    pub fn doString(self: *const State, str: [:0]const u8) Error!void {
+        try self.loadString(str);
+        try self.pcall(0, MULTRET, 0);
     }
 
     const ReadContext = struct {
@@ -383,12 +480,31 @@ pub const State = struct {
         return lua_str;
     }
 
+    /// Pushes an external string onto the stack without copying its contents.
+    /// The string must be zero-terminated and remain valid until `falloc` is called to release it
+    /// (or forever if `falloc` is null).
+    pub fn pushExternalString(self: *const State, str: [:0]const u8, falloc: AllocFn, ud: ?*anyopaque) []const u8 {
+        const ptr = c.lua_pushexternalstring(self.inner, str.ptr, str.len, falloc, ud);
+        return ptr[0..str.len];
+    }
+
     pub fn pushString(self: *const State, str: [:0]const u8) [:0]const u8 {
         return std.mem.sliceTo(c.lua_pushstring(self.inner, str), 0);
     }
 
     pub fn pushfString(self: *const State, fmt: [:0]const u8, args: anytype) [:0]const u8 {
         return std.mem.sliceTo(@call(.auto, c.lua_pushfstring, .{ self.inner, fmt } ++ args), 0);
+    }
+
+    /// Pushes the global environment onto the stack.
+    pub fn pushGlobalTable(self: *const State) void {
+        _ = self.rawGetI(REGISTRYINDEX, RIDX_GLOBALS);
+    }
+
+    /// Sets the C function `f` as the new value of global `name`.
+    pub fn register(self: *const State, name: [:0]const u8, f: CFunction) void {
+        self.pushCFunction(f);
+        self.setGlobal(name);
     }
 
     pub fn @"error"(self: *const State) noreturn {
@@ -439,6 +555,22 @@ pub const State = struct {
         return c.lua_upvalueindex(@as(c_int, @intCast(n)));
     }
 
+    /// Calls a function (or callable object) in unprotected mode.
+    pub fn call(self: *const State, nargs: u32, nresults: i32) void {
+        self.callk(nargs, nresults, 0, null);
+    }
+
+    /// Behaves like `call`, but allows the called function to yield.
+    pub fn callk(self: *const State, nargs: u32, nresults: i32, ctx: KContext, k: KFunction) void {
+        c.lua_callk(
+            self.inner,
+            @as(c_int, @intCast(nargs)),
+            @as(c_int, @intCast(nresults)),
+            ctx,
+            @ptrCast(k),
+        );
+    }
+
     /// Calls a function (or a callable object) in protected mode.
     /// Both nargs and nresults have the same meaning as in lua_call.
     /// If there are no errors during the call, lua_pcall behaves exactly like lua_call.
@@ -460,7 +592,7 @@ pub const State = struct {
     }
 
     /// This function behaves exactly like lua_pcall, except that it allows the called function to yield (see §4.5).
-    pub fn pcallk(state: *const State, nargs: u32, nresults: i32, msgh: isize, ctx: isize, k: KFunction) !void {
+    pub fn pcallk(state: *const State, nargs: u32, nresults: i32, msgh: isize, ctx: isize, k: KFunction) Error!void {
         try checkError(c.lua_pcallk(
             state.inner,
             @as(c_int, @intCast(nargs)),
@@ -469,6 +601,48 @@ pub const State = struct {
             ctx,
             @ptrCast(k),
         ));
+    }
+
+    /// Yields a coroutine (thread).
+    pub fn yield(self: *const State, nresults: i32) c_int {
+        return self.yieldk(nresults, 0, null);
+    }
+
+    /// Yields a coroutine (thread) with a continuation function.
+    pub fn yieldk(self: *const State, nresults: i32, ctx: KContext, k: KFunction) c_int {
+        return c.lua_yieldk(self.inner, nresults, ctx, @ptrCast(k));
+    }
+
+    /// Starts and resumes a coroutine in the given thread.
+    /// Returns `.ok` if the coroutine finished or `.yield` if it yielded; otherwise returns an error.
+    pub fn resumeThread(self: *const State, from: ?*const State, nargs: i32, nresults: *i32) Error!Status {
+        const from_inner = if (from) |f| f.inner else null;
+        var c_nres: c_int = 0;
+        const rc = c.lua_resume(self.inner, from_inner, nargs, &c_nres);
+        nresults.* = c_nres;
+        return switch (rc) {
+            c.LUA_OK => .ok,
+            c.LUA_YIELD => .yield,
+            else => {
+                try checkError(rc);
+                unreachable;
+            },
+        };
+    }
+
+    /// Returns the status of the thread.
+    pub fn status(self: *const State) Status {
+        return @fromBackingInt(@intCast(c.lua_status(self.inner)));
+    }
+
+    /// Sets the warning function to be used by Lua to emit warnings.
+    pub fn setWarnf(self: *const State, f: WarnFn, ud: ?*anyopaque) void {
+        c.lua_setwarnf(self.inner, f, ud);
+    }
+
+    /// Emits a warning with the given message.
+    pub fn warning(self: *const State, msg: [:0]const u8, tocont: bool) void {
+        c.lua_warning(self.inner, msg, @intFromBool(tocont));
     }
 
     fn checkError(rc: c_int) Error!void {
@@ -681,7 +855,7 @@ pub const State = struct {
 
     pub fn newUserdata(self: *const State, T: type) *T {
         const typed_ptr: *T = @ptrCast(@alignCast(self.newUserdataUv(@sizeOf(T), 1)));
-        if (builting.mode == .debug) typed_ptr.* = undefined;
+        if (builtin.mode == .debug) typed_ptr.* = undefined;
         return typed_ptr;
     }
 
@@ -689,7 +863,7 @@ pub const State = struct {
         var slice: []T = undefined;
         slice.ptr = @ptrCast(@alignCast(self.newUserdataUv(@sizeOf(T) * n, 1)));
         slice.len = n;
-        if (builting.mode == .debug) @memset(slice, undefined);
+        if (builtin.mode == .debug) @memset(slice, undefined);
         return slice;
     }
 
@@ -717,8 +891,24 @@ pub const State = struct {
         return @fromBackingInt(@intCast(c.lua_type(state.inner, index)));
     }
 
-    fn toLStringInner(state: *const State, index: Idx, len: ?*usize) [*:0]const u8 {
-        return c.lua_tolstring(state.inner, index, len);
+    /// Returns the name of the type encoded by the value `tp`.
+    pub fn typeName(self: *const State, tp: Type) [:0]const u8 {
+        return std.mem.sliceTo(c.lua_typename(self.inner, @backingInt(tp)), 0);
+    }
+
+    /// Converts a value at the given index to a C function, or returns null if it is not one.
+    pub fn toCFunction(self: *const State, index: Idx) ?CFunction {
+        return c.lua_tocfunction(self.inner, index);
+    }
+
+    /// Converts the value at the given index to a Lua thread, or returns null if it is not a thread.
+    pub fn toThread(self: *const State, index: Idx) ?State {
+        const thread = c.lua_tothread(self.inner, index) orelse return null;
+        return .{ .inner = thread };
+    }
+
+    fn toLStringInner(state: *const State, index: Idx, length: ?*usize) [*:0]const u8 {
+        return c.lua_tolstring(state.inner, index, length);
     }
 
     pub fn toString(self: *const State, index: Idx) [:0]const u8 {
@@ -734,11 +924,11 @@ pub const State = struct {
     }
 
     pub fn toLString(self: *const State, index: Idx) []const u8 {
-        var len: usize = 0;
-        const ptr = self.toLStringInner(index, &len);
+        var length: usize = 0;
+        const ptr = self.toLStringInner(index, &length);
         var slice: []const u8 = undefined;
         slice.ptr = ptr;
-        slice.len = len;
+        slice.len = length;
         return slice;
     }
 
@@ -973,13 +1163,39 @@ pub const State = struct {
         c.lua_pushboolean(self.inner, @intFromBool(b));
     }
 
+    /// Converts the acceptable index `idx` into an equivalent absolute index.
+    pub fn absIndex(self: *const State, idx: Idx) Idx {
+        return c.lua_absindex(self.inner, idx);
+    }
+
     pub fn getTop(self: *const State) i32 {
         return c.lua_gettop(self.inner);
+    }
+
+    /// Accepts any index, or 0, and sets the stack top to this index.
+    pub fn setTop(self: *const State, idx: Idx) void {
+        c.lua_settop(self.inner, idx);
+    }
+
+    /// Rotates the stack elements between the valid index `idx` and the top of the stack.
+    pub fn rotate(self: *const State, idx: Idx, n: i32) void {
+        c.lua_rotate(self.inner, idx, n);
+    }
+
+    /// Exchanges values between different threads of the same state.
+    /// Pops `n` values from `self` and pushes them onto `to`.
+    pub fn xMove(self: *const State, to: *const State, n: i32) void {
+        c.lua_xmove(self.inner, to.inner, n);
     }
 
     ///Pops n elements from the stack.
     pub fn pop(self: *const State, n: i32) void {
         c.lua_pop(self.inner, n);
+    }
+
+    /// Moves the top element into the given valid index, shifting up the elements above it.
+    pub fn insert(self: *const State, idx: Idx) void {
+        self.rotate(idx, 1);
     }
 
     /// Removes the element at the given valid index,
@@ -989,7 +1205,167 @@ pub const State = struct {
         c.lua_remove(self.inner, idx);
     }
 
+    /// Moves the top element into the given valid index without shifting any element
+    /// (therefore replacing the value at that given index), and then pops the top element.
+    pub fn replace(self: *const State, idx: Idx) void {
+        self.copy(-1, idx);
+        self.pop(1);
+    }
+
+    /// Concatenates the `n` values at the top of the stack, pops them, and leaves the result on the top.
+    pub fn concat(self: *const State, n: i32) void {
+        c.lua_concat(self.inner, n);
+    }
+
+    /// Returns the length of the value at the given index, pushing the result onto the stack.
+    /// May trigger a `__len` metamethod.
+    pub fn len(self: *const State, index: Idx) void {
+        c.lua_len(self.inner, index);
+    }
+
+    /// Converts the number at `index` to a zero-terminated string in `buff`.
+    /// Returns null if the value at `index` is not a number.
+    pub fn numberToCString(self: *const State, index: Idx, buff: *[N2SBUFFSZ]u8) ?[:0]const u8 {
+        const n = c.lua_numbertocstring(self.inner, index, buff);
+        if (n == 0) return null;
+        return buff[0 .. n - 1 :0];
+    }
+
+    /// Converts the zero-terminated string `s` to a number, pushes that number onto the stack,
+    /// and returns the total size of the string (len + 1), or 0 on failure.
+    pub fn stringToNumber(self: *const State, s: [:0]const u8) usize {
+        return c.lua_stringtonumber(self.inner, s);
+    }
+
+    /// Returns the memory-allocation function of the state, optionally writing its userdata pointer into `ud`.
+    pub fn getAllocf(self: *const State, ud: ?*?*anyopaque) AllocFn {
+        return c.lua_getallocf(self.inner, ud);
+    }
+
+    /// Changes the allocator function of the given state to `f` with user data `ud`.
+    pub fn setAllocf(self: *const State, f: AllocFn, ud: ?*anyopaque) void {
+        c.lua_setallocf(self.inner, f, ud);
+    }
+
+    /// Marks the given index in the stack as a to-be-closed slot.
+    pub fn toClose(self: *const State, index: Idx) void {
+        c.lua_toclose(self.inner, index);
+    }
+
+    /// Closes the to-be-closed slot at the given index and sets its value to nil.
+    pub fn closeSlot(self: *const State, index: Idx) void {
+        c.lua_closeslot(self.inner, index);
+    }
+
+    // =============== Debug API ==============================================
+
+    /// Gets information about the interpreter runtime stack at `level`.
+    /// Returns false if `level` is greater than the stack depth.
+    pub fn getStack(self: *const State, level: i32, ar: *Debug) bool {
+        return c.lua_getstack(self.inner, level, ar) != 0;
+    }
+
+    /// Gets information about a specific function or function invocation.
+    pub fn getInfo(self: *const State, what: [:0]const u8, ar: *Debug) bool {
+        return c.lua_getinfo(self.inner, what, ar) != 0;
+    }
+
+    /// Gets information about a local variable or temporary value of a given activation record or function.
+    /// Pushes its value onto the stack and returns its name, or null if not found.
+    pub fn getLocal(self: *const State, ar: ?*const Debug, n: i32) ?[:0]const u8 {
+        const ptr = c.lua_getlocal(self.inner, ar, n) orelse return null;
+        return std.mem.sliceTo(ptr, 0);
+    }
+
+    /// Sets the value of a local variable of a given activation record.
+    /// Pops the value from the stack and returns the variable name, or null if not found.
+    pub fn setLocal(self: *const State, ar: *const Debug, n: i32) ?[:0]const u8 {
+        const ptr = c.lua_setlocal(self.inner, ar, n) orelse return null;
+        return std.mem.sliceTo(ptr, 0);
+    }
+
+    /// Gets information about the `n`-th upvalue of the closure at `funcindex`.
+    /// Pushes its value onto the stack and returns its name, or null if out of range.
+    pub fn getUpvalue(self: *const State, funcindex: Idx, n: i32) ?[:0]const u8 {
+        const ptr = c.lua_getupvalue(self.inner, funcindex, n) orelse return null;
+        return std.mem.sliceTo(ptr, 0);
+    }
+
+    /// Sets the value of a closure's upvalue. Pops the value from the stack and returns its name, or null if out of range.
+    pub fn setUpvalue(self: *const State, funcindex: Idx, n: i32) ?[:0]const u8 {
+        const ptr = c.lua_setupvalue(self.inner, funcindex, n) orelse return null;
+        return std.mem.sliceTo(ptr, 0);
+    }
+
+    /// Returns a unique identifier for the `n`-th upvalue of the closure at `fidx`.
+    pub fn upvalueId(self: *const State, fidx: Idx, n: i32) ?*anyopaque {
+        return c.lua_upvalueid(self.inner, fidx, n);
+    }
+
+    /// Makes the `n1`-th upvalue of the Lua closure at `fidx1` refer to the `n2`-th upvalue of the Lua closure at `fidx2`.
+    pub fn upvalueJoin(self: *const State, fidx1: Idx, n1: i32, fidx2: Idx, n2: i32) void {
+        c.lua_upvaluejoin(self.inner, fidx1, n1, fidx2, n2);
+    }
+
+    /// Sets the debugging hook function.
+    pub fn setHook(self: *const State, func: HookFn, mask: HookMask, count: i32) void {
+        c.lua_sethook(self.inner, func, mask.toMask(), count);
+    }
+
+    /// Returns the current hook function.
+    pub fn getHook(self: *const State) HookFn {
+        return c.lua_gethook(self.inner);
+    }
+
+    /// Returns the current hook mask.
+    pub fn getHookMask(self: *const State) HookMask {
+        return HookMask.fromMask(c.lua_gethookmask(self.inner));
+    }
+
+    /// Returns the current hook count.
+    pub fn getHookCount(self: *const State) i32 {
+        return c.lua_gethookcount(self.inner);
+    }
+
     // =============== Auxiliary Library ======================================
+
+    /// Checks whether the code making the call and the Lua library being called are using the same version and numeric types.
+    pub fn checkVersion(self: *const State) void {
+        c.luaL_checkversion(self.inner);
+    }
+
+    /// Pushes onto the stack the field `e` from the metatable of the object at `obj` and returns its type.
+    /// Returns `.nil` (without pushing anything) if there is no metatable or no such field.
+    pub fn getMetafield(self: *const State, obj: Idx, e: [:0]const u8) Type {
+        return @fromBackingInt(@intCast(c.luaL_getmetafield(self.inner, obj, e)));
+    }
+
+    /// Calls the metamethod `e` on the object at `obj` if present, pushing its return value and returning true.
+    pub fn callMeta(self: *const State, obj: Idx, e: [:0]const u8) bool {
+        return c.luaL_callmeta(self.inner, obj, e) != 0;
+    }
+
+    /// Raises an error reporting a problem with argument `arg` of the C function that called it.
+    pub fn argError(self: *const State, arg: Idx, extramsg: [:0]const u8) noreturn {
+        _ = c.luaL_argerror(self.inner, arg, extramsg);
+        unreachable;
+    }
+
+    /// Raises a type error for argument `arg`, reporting expected type `tname`.
+    pub fn typeError(self: *const State, arg: Idx, tname: [:0]const u8) noreturn {
+        _ = c.luaL_typeerror(self.inner, arg, tname);
+        unreachable;
+    }
+
+    /// Checks whether `cond` is true; if not, raises an argument error with `extramsg`.
+    pub fn argCheck(self: *const State, cond: bool, arg: Idx, extramsg: [:0]const u8) void {
+        if (!cond) self.argError(arg, extramsg);
+    }
+
+    /// Checks whether `cond` is true; if not, raises a type error expecting `tname`.
+    pub fn argExpected(self: *const State, cond: bool, arg: Idx, tname: [:0]const u8) void {
+        if (!cond) self.typeError(arg, tname);
+    }
 
     pub fn checkAny(self: *const State, arg: Idx) void {
         c.luaL_checkany(self.inner, arg);
@@ -997,6 +1373,121 @@ pub const State = struct {
 
     pub fn checkInteger(self: *const State, index: Idx) LuaInteger {
         return c.luaL_checkinteger(self.inner, index);
+    }
+
+    /// If argument `arg` is an integer (or convertible to one), returns it; if absent or nil, returns `def`.
+    pub fn optInteger(self: *const State, arg: Idx, def: LuaInteger) LuaInteger {
+        return c.luaL_optinteger(self.inner, arg, def);
+    }
+
+    /// Checks whether argument `arg` is a number and returns it.
+    pub fn checkNumber(self: *const State, arg: Idx) LuaNumber {
+        return c.luaL_checknumber(self.inner, arg);
+    }
+
+    /// If argument `arg` is a number, returns it; if absent or nil, returns `def`.
+    pub fn optNumber(self: *const State, arg: Idx, def: LuaNumber) LuaNumber {
+        return c.luaL_optnumber(self.inner, arg, def);
+    }
+
+    /// If argument `arg` is a string, returns it; if absent or nil, returns `def`.
+    pub fn optLString(self: *const State, arg: Idx, def: ?[:0]const u8) ?[]const u8 {
+        var length: usize = 0;
+        const ptr = c.luaL_optlstring(self.inner, arg, if (def) |d| d.ptr else null, &length) orelse return null;
+        return ptr[0..length];
+    }
+
+    /// If argument `arg` is a string, returns it as a zero-terminated slice; if absent or nil, returns `def`.
+    pub fn optString(self: *const State, arg: Idx, def: ?[:0]const u8) ?[:0]const u8 {
+        const ptr = c.luaL_optlstring(self.inner, arg, if (def) |d| d.ptr else null, null) orelse return null;
+        return std.mem.sliceTo(ptr, 0);
+    }
+
+    /// Grows the stack size to `top + sz` elements, raising a Lua error if the stack cannot grow.
+    pub fn LcheckStack(self: *const State, sz: i32, msg: ?[:0]const u8) void {
+        c.luaL_checkstack(self.inner, sz, if (msg) |m| m.ptr else null);
+    }
+
+    /// Pushes onto the stack a string identifying the current position of the control at level `lvl` in the call stack.
+    pub fn where(self: *const State, lvl: i32) void {
+        c.luaL_where(self.inner, lvl);
+    }
+
+    /// Checks whether argument `arg` is a string and searches for it in `lst` (null-terminated).
+    /// Returns the matching index, or raises a Lua error if not found.
+    pub fn checkOption(self: *const State, arg: Idx, def: ?[:0]const u8, lst: [*:null]const ?[*:0]const u8) usize {
+        return @intCast(c.luaL_checkoption(self.inner, arg, if (def) |d| d.ptr else null, @ptrCast(lst)));
+    }
+
+    /// Produces the return values for file-related functions in the standard library.
+    pub fn fileResult(self: *const State, stat: bool, fname: ?[:0]const u8) i32 {
+        return c.luaL_fileresult(self.inner, @intFromBool(stat), if (fname) |f| f.ptr else null);
+    }
+
+    /// Produces the return values for process-related functions in the standard library.
+    pub fn execResult(self: *const State, stat: i32) i32 {
+        return c.luaL_execresult(self.inner, stat);
+    }
+
+    /// Returns a random seed usable with `State.new`.
+    pub fn makeSeed(self: *const State) u32 {
+        return c.luaL_makeseed(self.inner);
+    }
+
+    /// Returns the length of the value at `index` as an integer (respecting `__len`).
+    pub fn Llen(self: *const State, index: Idx) LuaInteger {
+        return c.luaL_len(self.inner, index);
+    }
+
+    /// Returns the name of the type of the value at `index`.
+    pub fn LtypeName(self: *const State, index: Idx) [:0]const u8 {
+        return self.typeName(self.typeOf(index));
+    }
+
+    /// Creates a copy of string `s`, replacing any occurrence of `p` with `r`, pushes it onto the stack, and returns it.
+    pub fn gsub(self: *const State, s: [:0]const u8, p: [:0]const u8, r: [:0]const u8) [:0]const u8 {
+        return std.mem.sliceTo(c.luaL_gsub(self.inner, s, p, r), 0);
+    }
+
+    /// Registers all functions in `funcs` into the table on the top of the stack (below optional `nup` upvalues).
+    /// Entries with `func == null` are registered as `false` placeholders.
+    pub fn setFuncs(self: *const State, funcs: []const Reg, nup: u32) void {
+        const nup_i32: i32 = @intCast(nup);
+        self.LcheckStack(nup_i32, "too many upvalues");
+        for (funcs) |entry| {
+            const name = entry.name orelse break;
+            if (entry.func) |func| {
+                for (0..nup) |_| self.pushValue(-nup_i32);
+                self.pushCClosure(func, nup);
+            } else {
+                self.pushBoolean(false);
+            }
+            c.lua_setfield(self.inner, -(nup_i32 + 2), name);
+        }
+        self.pop(nup_i32);
+    }
+
+    /// Creates a new table with a size optimized to store all entries in `funcs`.
+    pub fn newLibTable(self: *const State, funcs: []const Reg) void {
+        self.createTable(0, funcs.len);
+    }
+
+    /// Creates a new table and registers the functions in `funcs` into it.
+    pub fn newLib(self: *const State, funcs: []const Reg) void {
+        self.checkVersion();
+        self.newLibTable(funcs);
+        self.setFuncs(funcs, 0);
+    }
+
+    /// Ensures that `t[fname]` (where `t` is at `index`) is a table and pushes it onto the stack.
+    /// Returns true if it found a previous table there and false if it created a new table.
+    pub fn getSubtable(self: *const State, index: Idx, fname: [:0]const u8) bool {
+        return c.luaL_getsubtable(self.inner, index, fname) != 0;
+    }
+
+    /// Pushes the value used by the standard libraries to represent failure (nil).
+    pub fn pushFail(self: *const State) void {
+        c.luaL_pushfail(self.inner);
     }
     test checkInteger {
         var lua: State = .{ .gpa = std.testing.allocator };
@@ -1030,8 +1521,8 @@ pub const State = struct {
         };
     }
 
-    fn checkLStringInner(self: *const State, arg: Idx, len: ?*usize) [*:0]const u8 {
-        return c.luaL_checklstring(self.inner, arg, len);
+    fn checkLStringInner(self: *const State, arg: Idx, length: ?*usize) [*:0]const u8 {
+        return c.luaL_checklstring(self.inner, arg, length);
     }
 
     pub fn checkString(self: *const State, arg: Idx) [:0]const u8 {
@@ -1039,11 +1530,11 @@ pub const State = struct {
     }
 
     pub fn checkLString(self: *const State, arg: Idx) []const u8 {
-        var len: usize = undefined;
-        const ptr = self.checkLStringInner(arg, &len);
+        var length: usize = undefined;
+        const ptr = self.checkLStringInner(arg, &length);
         var slice: [:0]const u8 = undefined;
         slice.ptr = ptr;
-        slice.len = len;
+        slice.len = length;
         return slice;
     }
     test checkLString {
@@ -1257,9 +1748,9 @@ pub const State = struct {
     /// Converts any Lua value at `index` to a string, invoking its `__tostring` metamethod
     /// if present. Pushes the resulting string onto the stack and returns it as a slice.
     pub fn LtoLString(self: *const State, index: Idx) []const u8 {
-        var len: usize = 0;
-        const ptr = c.luaL_tolstring(self.inner, index, &len);
-        return ptr[0..len];
+        var length: usize = 0;
+        const ptr = c.luaL_tolstring(self.inner, index, &length);
+        return ptr[0..length];
     }
 
     test LtoLString {
@@ -1348,6 +1839,59 @@ pub const Type = enum(c_int) {
     thread = c.LUA_TTHREAD,
 };
 
+pub const Status = enum(c_int) {
+    ok = c.LUA_OK,
+    yield = c.LUA_YIELD,
+    err_run = c.LUA_ERRRUN,
+    err_syntax = c.LUA_ERRSYNTAX,
+    err_mem = c.LUA_ERRMEM,
+    err_err = c.LUA_ERRERR,
+    err_file = c.LUA_ERRFILE,
+};
+
+pub const Libs = struct {
+    base: bool = false,
+    package: bool = false,
+    coroutine: bool = false,
+    debug: bool = false,
+    io: bool = false,
+    math: bool = false,
+    os: bool = false,
+    string: bool = false,
+    table: bool = false,
+    utf8: bool = false,
+
+    pub const all: Libs = .{
+        .base = true,
+        .package = true,
+        .coroutine = true,
+        .debug = true,
+        .io = true,
+        .math = true,
+        .os = true,
+        .string = true,
+        .table = true,
+        .utf8 = true,
+    };
+
+    pub const none: Libs = .{};
+
+    pub fn toMask(self: Libs) c_int {
+        var mask: c_int = 0;
+        if (self.base) mask |= c.LUA_GLIBK;
+        if (self.package) mask |= c.LUA_LOADLIBK;
+        if (self.coroutine) mask |= c.LUA_COLIBK;
+        if (self.debug) mask |= c.LUA_DBLIBK;
+        if (self.io) mask |= c.LUA_IOLIBK;
+        if (self.math) mask |= c.LUA_MATHLIBK;
+        if (self.os) mask |= c.LUA_OSLIBK;
+        if (self.string) mask |= c.LUA_STRLIBK;
+        if (self.table) mask |= c.LUA_TABLIBK;
+        if (self.utf8) mask |= c.LUA_UTF8LIBK;
+        return mask;
+    }
+};
+
 pub const Op = enum(c_int) {
     /// performs addition (+)
     add = c.LUA_OPADD,
@@ -1359,7 +1903,60 @@ pub const Op = enum(c_int) {
     pow = c.LUA_OPPOW,
     /// performs mathematical negation (unary -)
     unm = c.LUA_OPUNM,
-    // TODO: add more ops
+    /// performs bitwise NOT (~)
+    bnot = c.LUA_OPBNOT,
+    /// performs bitwise AND (&)
+    band = c.LUA_OPBAND,
+    /// performs bitwise OR (|)
+    bor = c.LUA_OPBOR,
+    /// performs bitwise exclusive OR (~)
+    bxor = c.LUA_OPBXOR,
+    /// performs left shift (<<)
+    shl = c.LUA_OPSHL,
+    /// performs right shift (>>)
+    shr = c.LUA_OPSHR,
+};
+
+pub const CompareOp = enum(c_int) {
+    /// compares for equality (==)
+    eq = c.LUA_OPEQ,
+    /// compares for less than (<)
+    lt = c.LUA_OPLT,
+    /// compares for less or equal (<=)
+    le = c.LUA_OPLE,
+};
+
+pub const HookEvent = enum(c_int) {
+    call = c.LUA_HOOKCALL,
+    ret = c.LUA_HOOKRET,
+    line = c.LUA_HOOKLINE,
+    count = c.LUA_HOOKCOUNT,
+    tail_call = c.LUA_HOOKTAILCALL,
+};
+
+pub const HookMask = struct {
+    call: bool = false,
+    ret: bool = false,
+    line: bool = false,
+    count: bool = false,
+
+    pub fn toMask(self: HookMask) c_int {
+        var mask: c_int = 0;
+        if (self.call) mask |= c.LUA_MASKCALL;
+        if (self.ret) mask |= c.LUA_MASKRET;
+        if (self.line) mask |= c.LUA_MASKLINE;
+        if (self.count) mask |= c.LUA_MASKCOUNT;
+        return mask;
+    }
+
+    pub fn fromMask(mask: c_int) HookMask {
+        return .{
+            .call = (mask & c.LUA_MASKCALL) != 0,
+            .ret = (mask & c.LUA_MASKRET) != 0,
+            .line = (mask & c.LUA_MASKLINE) != 0,
+            .count = (mask & c.LUA_MASKCOUNT) != 0,
+        };
+    }
 };
 
 pub const GcParam = enum(c_int) {
@@ -1389,7 +1986,497 @@ pub const GcWhat = union(enum) {
 
 pub const CFunction = *const fn (?*LuaState) callconv(.c) c_int;
 pub const KFunction = ?*const fn (state: ?*LuaState, status: isize, ctx: isize) callconv(.c) isize;
+pub const AllocFn = c.lua_Alloc;
+pub const ReaderFn = c.lua_Reader;
+pub const WriterFn = c.lua_Writer;
+pub const WarnFn = c.lua_WarnFunction;
+pub const HookFn = c.lua_Hook;
+pub const Debug = c.lua_Debug;
+pub const Reg = c.luaL_Reg;
+
+/// Wrapper around `luaL_Buffer` for building Lua strings incrementally.
+/// Instances must stay pinned in memory after `init` / `initSize` until `pushResult` / `pushResultSize`.
+pub const Buffer = struct {
+    inner: c.luaL_Buffer = undefined,
+
+    /// Initializes the buffer for use with `lua`.
+    pub fn init(self: *Buffer, lua: *const State) void {
+        c.luaL_buffinit(lua.inner, &self.inner);
+    }
+
+    /// Initializes the buffer and preallocates a writable area of `sz` bytes.
+    pub fn initSize(self: *Buffer, lua: *const State, sz: usize) []u8 {
+        const ptr = c.luaL_buffinitsize(lua.inner, &self.inner, sz);
+        return ptr[0..sz];
+    }
+
+    /// Returns a writable slice of size `sz` where data can be written before calling `addSize`.
+    pub fn prepSize(self: *Buffer, sz: usize) []u8 {
+        const ptr = c.luaL_prepbuffsize(&self.inner, sz);
+        return ptr[0..sz];
+    }
+
+    /// Returns a writable slice of size `LUAL_BUFFERSIZE`.
+    pub fn prep(self: *Buffer) []u8 {
+        return self.prepSize(c.LUAL_BUFFERSIZE);
+    }
+
+    /// Adds a single byte to the buffer.
+    pub fn addChar(self: *Buffer, ch: u8) void {
+        if (self.inner.n >= self.inner.size) {
+            _ = c.luaL_prepbuffsize(&self.inner, 1);
+        }
+        self.inner.b[self.inner.n] = ch;
+        self.inner.n += 1;
+    }
+
+    /// Adds `n` bytes previously written into the slice returned by `prep` / `prepSize`.
+    pub fn addSize(self: *Buffer, n: usize) void {
+        self.inner.n += n;
+    }
+
+    /// Removes `n` bytes from the end of the buffer.
+    pub fn sub(self: *Buffer, n: usize) void {
+        self.inner.n -= n;
+    }
+
+    /// Adds the byte slice `s` to the buffer.
+    pub fn addLString(self: *Buffer, s: []const u8) void {
+        c.luaL_addlstring(&self.inner, s.ptr, s.len);
+    }
+
+    /// Adds the zero-terminated string `s` to the buffer.
+    pub fn addString(self: *Buffer, s: [:0]const u8) void {
+        c.luaL_addstring(&self.inner, s);
+    }
+
+    /// Pops the value on the top of the stack and adds it to the buffer.
+    pub fn addValue(self: *Buffer) void {
+        c.luaL_addvalue(&self.inner);
+    }
+
+    /// Adds a copy of `s` to the buffer, replacing any occurrence of `p` with `r`.
+    pub fn addGsub(self: *Buffer, s: [:0]const u8, p: [:0]const u8, r: [:0]const u8) void {
+        c.luaL_addgsub(&self.inner, s, p, r);
+    }
+
+    /// Finishes use of the buffer, leaving the final string on top of the stack.
+    pub fn pushResult(self: *Buffer) void {
+        c.luaL_pushresult(&self.inner);
+    }
+
+    /// Equivalent to `addSize(sz)` followed by `pushResult()`.
+    pub fn pushResultSize(self: *Buffer, sz: usize) void {
+        c.luaL_pushresultsize(&self.inner, sz);
+    }
+
+    /// Returns the current number of bytes stored in the buffer.
+    pub fn len(self: *const Buffer) usize {
+        return self.inner.n;
+    }
+
+    /// Returns the current bytes stored in the buffer.
+    pub fn slice(self: *const Buffer) []const u8 {
+        return self.inner.b[0..self.inner.n];
+    }
+};
+
+test "state manipulation and stack operations" {
+    var lua: State = .{ .gpa = std.testing.allocator };
+    try lua.new(0);
+    defer lua.close();
+
+    lua.checkVersion();
+    try std.testing.expectEqual(@as(LuaNumber, VERSION_NUM), lua.version());
+    _ = lua.makeSeed();
+
+    const extra: *usize = @ptrCast(@alignCast(lua.getExtraSpace()));
+    extra.* = 0x1234;
+    try std.testing.expectEqual(@as(usize, 0x1234), @as(*usize, @ptrCast(@alignCast(lua.getExtraSpace()))).*);
+
+    const Panic = struct {
+        fn onPanic(_: ?*LuaState) callconv(.c) c_int {
+            return 0;
+        }
+    };
+    const prev_panic = lua.atPanic(Panic.onPanic);
+    try std.testing.expectEqual(@as(?CFunction, Panic.onPanic), lua.atPanic(prev_panic));
+
+    var ud: ?*anyopaque = null;
+    const alloc_fn = lua.getAllocf(&ud);
+    try std.testing.expect(alloc_fn != null);
+    lua.setAllocf(alloc_fn, ud);
+
+    lua.pushInteger(10);
+    lua.pushInteger(20);
+    lua.pushInteger(30);
+    try std.testing.expectEqual(@as(Idx, 2), lua.absIndex(-2));
+
+    lua.rotate(1, 1); // [30, 10, 20]
+    try std.testing.expectEqual(@as(LuaInteger, 30), lua.toInteger(1));
+    try std.testing.expectEqual(@as(LuaInteger, 10), lua.toInteger(2));
+    try std.testing.expectEqual(@as(LuaInteger, 20), lua.toInteger(3));
+
+    lua.pushInteger(40);
+    lua.insert(2); // [30, 40, 10, 20]
+    try std.testing.expectEqual(@as(LuaInteger, 40), lua.toInteger(2));
+
+    lua.pushInteger(99);
+    lua.replace(1); // [99, 40, 10, 20]
+    try std.testing.expectEqual(@as(LuaInteger, 99), lua.toInteger(1));
+
+    const co = lua.newThread();
+    try std.testing.expect(lua.toThread(-1) != null);
+    lua.pop(1);
+    lua.xMove(&co, 2);
+    try std.testing.expectEqual(@as(i32, 2), co.getTop());
+    try std.testing.expectEqual(@as(LuaInteger, 20), co.toInteger(2));
+    try co.resetThread();
+
+    lua.setTop(0);
+    try std.testing.expectEqual(@as(i32, 0), lua.getTop());
+}
+
+test "arith, compare, strings, tables, and uservalues" {
+    var lua: State = .{ .gpa = std.testing.allocator };
+    try lua.new(0);
+    defer lua.close();
+
+    // Arithmetic & bitwise ops
+    lua.pushInteger(0b1100);
+    lua.pushInteger(0b1010);
+    lua.arith(.band);
+    try std.testing.expectEqual(@as(LuaInteger, 0b1000), lua.toInteger(-1));
+
+    lua.pushInteger(0b0011);
+    lua.arith(.bor);
+    try std.testing.expectEqual(@as(LuaInteger, 0b1011), lua.toInteger(-1));
+
+    lua.pushInteger(0b1111);
+    lua.arith(.bxor);
+    try std.testing.expectEqual(@as(LuaInteger, 0b0100), lua.toInteger(-1));
+
+    lua.pushInteger(2);
+    lua.arith(.shl);
+    try std.testing.expectEqual(@as(LuaInteger, 16), lua.toInteger(-1));
+
+    lua.pushInteger(1);
+    lua.arith(.shr);
+    try std.testing.expectEqual(@as(LuaInteger, 8), lua.toInteger(-1));
+
+    lua.arith(.bnot);
+    try std.testing.expectEqual(@as(LuaInteger, ~@as(LuaInteger, 8)), lua.toInteger(-1));
+    lua.pop(1);
+
+    // Compare
+    lua.pushInteger(5);
+    lua.pushInteger(10);
+    try std.testing.expect(lua.compare(-2, -1, .lt));
+    try std.testing.expect(lua.compare(-2, -1, .le));
+    try std.testing.expect(!lua.compare(-2, -1, .eq));
+    lua.pop(2);
+
+    // String & number helpers
+    try std.testing.expectEqualStrings("number", lua.typeName(.number));
+    lua.pushNumber(42.5);
+    try std.testing.expectEqualStrings("number", lua.LtypeName(-1));
+    var num_buf: [N2SBUFFSZ]u8 = undefined;
+    try std.testing.expectEqualStrings("42.5", lua.numberToCString(-1, &num_buf).?);
+    lua.pop(1);
+
+    try std.testing.expect(lua.stringToNumber("123") > 0);
+    try std.testing.expectEqual(@as(LuaInteger, 123), lua.toInteger(-1));
+    lua.pop(1);
+
+    const ext = lua.pushExternalString("external", null, null);
+    try std.testing.expectEqualStrings("external", ext);
+    _ = lua.pushString("-ok");
+    lua.concat(2);
+    try std.testing.expectEqualStrings("external-ok", lua.toLString(-1));
+    lua.pop(1);
+
+    // Tables, getI/setI, getTable, len/Llen
+    lua.newTable();
+    lua.pushInteger(111);
+    lua.setI(-2, 1);
+    try std.testing.expectEqual(Type.number, lua.getI(-1, 1));
+    try std.testing.expectEqual(@as(LuaInteger, 111), lua.toInteger(-1));
+    lua.pop(1);
+
+    lua.pushInteger(1);
+    try std.testing.expectEqual(Type.number, lua.getTable(-2));
+    lua.pop(1);
+
+    lua.len(-1);
+    try std.testing.expectEqual(@as(LuaInteger, 1), lua.toInteger(-1));
+    lua.pop(1);
+    try std.testing.expectEqual(@as(LuaInteger, 1), lua.Llen(-1));
+    lua.pop(1);
+
+    // Userdata uservalues
+    _ = lua.newUserdataUv(@sizeOf(u64), 2);
+    _ = lua.pushString("uv1");
+    try std.testing.expect(lua.setUservalue(-2));
+    _ = lua.pushString("uv2");
+    try std.testing.expect(lua.setIUservalue(-2, 2));
+    try std.testing.expectEqual(Type.string, lua.getUservalue(-1));
+    try std.testing.expectEqualStrings("uv1", lua.toLString(-1));
+    lua.pop(1);
+    try std.testing.expectEqual(Type.string, lua.getIUservalue(-1, 2));
+    try std.testing.expectEqualStrings("uv2", lua.toLString(-1));
+    lua.pop(2);
+}
+
+test "coroutines, warnings, selected libs, and toClose" {
+    var lua: State = .{ .gpa = std.testing.allocator };
+    try lua.new(0);
+    defer lua.close();
+
+    lua.openSelectedLibs(.{ .base = true, .coroutine = true }, .{ .math = true });
+    try std.testing.expectEqual(Type.function, lua.getGlobal("assert"));
+    lua.pop(1);
+
+    // Warnings
+    const WarnCtx = struct {
+        called: bool = false,
+        fn onWarn(ud: ?*anyopaque, _: [*c]const u8, _: c_int) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.called = true;
+        }
+    };
+    var warn_ctx: WarnCtx = .{};
+    lua.setWarnf(WarnCtx.onWarn, &warn_ctx);
+    lua.warning("test warning", false);
+    try std.testing.expect(warn_ctx.called);
+
+    // Coroutine yield & resumeThread
+    const co = lua.newThread();
+    try co.loadString("coroutine.yield(10, 20); return 30");
+    var nres: i32 = 0;
+    try std.testing.expectEqual(Status.yield, try co.resumeThread(&lua, 0, &nres));
+    try std.testing.expectEqual(@as(i32, 2), nres);
+    try std.testing.expectEqual(Status.yield, co.status());
+    try std.testing.expectEqual(@as(LuaInteger, 10), co.toInteger(1));
+    try std.testing.expectEqual(@as(LuaInteger, 20), co.toInteger(2));
+    co.pop(nres);
+
+    try std.testing.expectEqual(Status.ok, try co.resumeThread(&lua, 0, &nres));
+    try std.testing.expectEqual(@as(i32, 1), nres);
+    try std.testing.expectEqual(@as(LuaInteger, 30), co.toInteger(1));
+    try co.closeThread(&lua);
+    lua.pop(1);
+
+    // toClose & closeSlot
+    const CloseCtx = struct {
+        closed: bool = false,
+        fn onClose(s: ?*LuaState) callconv(.c) c_int {
+            const l: State = .{ .inner = s.? };
+            const ctx = l.toUserdataT(@This(), l.upvalueIndex(1)) catch unreachable;
+            ctx.closed = true;
+            return 0;
+        }
+    };
+    var close_ctx: CloseCtx = .{};
+    lua.newTable();
+    lua.newTable();
+    lua.pushLightUserdata(&close_ctx);
+    lua.pushCClosure(CloseCtx.onClose, 1);
+    lua.setField(-2, "__close");
+    lua.setMetatable(-2);
+    const slot = lua.getTop();
+    lua.toClose(slot);
+    lua.closeSlot(slot);
+    try std.testing.expect(close_ctx.closed);
+    lua.pop(1);
+}
+
+test "debug API" {
+    var lua: State = .{ .gpa = std.testing.allocator };
+    try lua.new(0);
+    defer lua.close();
+    lua.openLibs();
+
+    const Hook = struct {
+        var hits: usize = 0;
+        fn onHook(_: ?*LuaState, _: [*c]Debug) callconv(.c) void {
+            hits += 1;
+        }
+    };
+    Hook.hits = 0;
+    lua.setHook(Hook.onHook, .{ .line = true }, 0);
+    try std.testing.expectEqual(@as(HookFn, Hook.onHook), lua.getHook());
+    try std.testing.expect(lua.getHookMask().line);
+    try std.testing.expectEqual(@as(i32, 0), lua.getHookCount());
+
+    try lua.doString(
+        \\local x = 1
+        \\local function f() return x end
+        \\local function g() return x end
+        \\return f, g
+    );
+    try std.testing.expect(Hook.hits > 0);
+    lua.setHook(null, .{}, 0);
+
+    // Upvalues
+    const up_name = lua.getUpvalue(-2, 1).?;
+    try std.testing.expectEqualStrings("x", up_name);
+    try std.testing.expectEqual(@as(LuaInteger, 1), lua.toInteger(-1));
+    lua.pop(1);
+
+    lua.pushInteger(77);
+    try std.testing.expectEqualStrings("x", lua.setUpvalue(-3, 1).?);
+
+    const id1 = lua.upvalueId(-2, 1);
+    const id2 = lua.upvalueId(-1, 1);
+    try std.testing.expect(id1 != null and id1 == id2);
+    lua.upvalueJoin(-2, 1, -1, 1);
+
+    // getInfo on function
+    lua.pushValue(-2);
+    var ar: Debug = std.mem.zeroes(Debug);
+    try std.testing.expect(lua.getInfo(">u", &ar));
+    try std.testing.expectEqual(@as(u8, 1), ar.nups);
+
+    // getStack + getLocal + setLocal inside C callback
+    const Inspector = struct {
+        fn inspect(s: ?*LuaState) callconv(.c) c_int {
+            const l: State = .{ .inner = s.? };
+            var frame: Debug = std.mem.zeroes(Debug);
+            if (!l.getStack(1, &frame)) return 0;
+            const local_name = l.getLocal(&frame, 1) orelse return 0;
+            _ = local_name;
+            l.pop(1);
+            l.pushInteger(555);
+            _ = l.setLocal(&frame, 1);
+            return 0;
+        }
+    };
+    lua.register("inspect", Inspector.inspect);
+    try std.testing.expectEqual(@as(?CFunction, Inspector.inspect), blk: {
+        _ = lua.getGlobal("inspect");
+        defer lua.pop(1);
+        break :blk lua.toCFunction(-1);
+    });
+    try lua.doString(
+        \\local v = 10
+        \\inspect()
+        \\assert(v == 555)
+    );
+}
+
+test "auxiliary library and Buffer" {
+    var lua: State = .{ .gpa = std.testing.allocator };
+    try lua.new(0);
+    defer lua.close();
+    lua.openLibs();
+
+    // gsub & getSubtable & pushGlobalTable & pushFail
+    const replaced = lua.gsub("foo-bar-foo", "foo", "baz");
+    try std.testing.expectEqualStrings("baz-bar-baz", replaced);
+    lua.pop(1);
+
+    lua.pushGlobalTable();
+    try std.testing.expect(!lua.getSubtable(-1, "my_sub"));
+    try std.testing.expect(lua.getSubtable(-2, "my_sub"));
+    lua.pop(3);
+
+    lua.pushFail();
+    try std.testing.expect(lua.isNil(-1));
+    lua.pop(1);
+
+    // newLib / setFuncs / opt* / checkNumber / checkOption / getMetafield / callMeta / where
+    const Lib = struct {
+        fn sum(s: ?*LuaState) callconv(.c) c_int {
+            const l: State = .{ .inner = s.? };
+            l.LcheckStack(4, "stack");
+            const a = l.checkNumber(1);
+            const b = l.optNumber(2, 1.5);
+            const c_val = l.optInteger(3, 2);
+            const label = l.optString(4, "ok").?;
+            const label2 = l.optLString(4, "ok").?;
+            const mode = l.checkOption(5, "add", &.{ "add", "sub", null });
+            l.argCheck(std.mem.eql(u8, label, label2), 4, "mismatch");
+            l.argExpected(mode == 0, 5, "add");
+            l.where(1);
+            l.pop(1);
+            l.pushNumber(a + b + @as(LuaNumber, @floatFromInt(c_val)));
+            return 1;
+        }
+    };
+    const funcs = [_]Reg{
+        .{ .name = "sum", .func = Lib.sum },
+        .{ .name = "placeholder", .func = null },
+    };
+    lua.newLib(&funcs);
+    lua.setGlobal("mylib");
+    try lua.doString("assert(mylib.sum(10) == 13.5); assert(mylib.placeholder == false)");
+
+    // call (unprotected)
+    _ = lua.getGlobal("mylib");
+    _ = lua.getField(-1, "sum");
+    lua.pushNumber(2.0);
+    lua.call(1, 1);
+    try std.testing.expectEqual(@as(LuaNumber, 5.5), lua.toNumber(-1));
+    lua.pop(2);
+
+    // getMetafield & callMeta
+    lua.newTable();
+    lua.newTable();
+    const Meta = struct {
+        fn toStr(s: ?*LuaState) callconv(.c) c_int {
+            const l: State = .{ .inner = s.? };
+            _ = l.pushString("meta-ok");
+            return 1;
+        }
+    };
+    lua.pushCFunction(Meta.toStr);
+    lua.setField(-2, "__tostring");
+    lua.setMetatable(-2);
+    try std.testing.expectEqual(Type.function, lua.getMetafield(-1, "__tostring"));
+    lua.pop(1);
+    try std.testing.expect(lua.callMeta(-1, "__tostring"));
+    try std.testing.expectEqualStrings("meta-ok", lua.toLString(-1));
+    lua.pop(2);
+
+    // fileResult & execResult
+    const fr = lua.fileResult(true, null);
+    try std.testing.expectEqual(@as(i32, 1), fr);
+    lua.pop(fr);
+    const er = lua.execResult(0);
+    try std.testing.expect(er >= 1);
+    lua.pop(er);
+
+    // Buffer
+    var buf: Buffer = .{};
+    buf.init(&lua);
+    buf.addString("hello");
+    buf.addChar(' ');
+    buf.addLString("world!!");
+    buf.sub(1);
+    buf.addGsub(" [x]", "x", "y");
+    const scratch = buf.prepSize(3);
+    @memcpy(scratch, "123");
+    buf.addSize(3);
+    _ = lua.pushString("!");
+    buf.addValue();
+    try std.testing.expectEqualStrings("hello world! [y]123!", buf.slice());
+    try std.testing.expectEqual(@as(usize, 20), buf.len());
+    buf.pushResult();
+    try std.testing.expectEqualStrings("hello world! [y]123!", lua.toLString(-1));
+    lua.pop(1);
+
+    var buf2: Buffer = .{};
+    const area = buf2.initSize(&lua, 4);
+    @memcpy(area, "abcd");
+    buf2.pushResultSize(4);
+    try std.testing.expectEqualStrings("abcd", lua.toLString(-1));
+    lua.pop(1);
+}
 
 test {
-    _ = State;
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(State);
+    std.testing.refAllDecls(Buffer);
+    std.testing.refAllDecls(Libs);
+    std.testing.refAllDecls(HookMask);
 }

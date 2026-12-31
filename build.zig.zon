@@ -1,7 +1,7 @@
 .{
     .name = .zlua,
     .version = "5.5.0", // keep in sync with lua version
-    .minimum_zig_version = "0.15.2",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .lua = .{
             .url = "https://www.lua.org/ftp/lua-5.5.0.tar.gz",
